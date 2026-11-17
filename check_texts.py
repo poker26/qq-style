@@ -14,6 +14,8 @@
   * .md, .txt: живой текст без блоков кода;
   * .ipynb: markdown-ячейки, плюс порог слов перед каждой кодовой;
   * .py: строковые литералы (тексты ошибок, подписи), с --docstrings ещё и докстроки;
+  * с --comments: комментарии `#` в .py, Dockerfile, .yml, .yaml, .toml, .sh, .cfg
+    (служебные пометки вроде `noqa: E501` пропускаются);
   * .html: текст между тегами.
 
 Запуск:
@@ -21,6 +23,7 @@
   python check_texts.py --glossary glossary-qq.toml .  # плюс словарь проекта
   python check_texts.py --report ...                    # сводка по правилам
   python check_texts.py --only meta-leaks,dash ...      # часть правил
+  python check_texts.py --docstrings --comments пакет/  # README, докстроки и комментарии кода
 
 Пустой вывод и код 0 означают, что текст можно показывать людям.
 """
@@ -30,7 +33,9 @@ import argparse
 import ast
 import json
 import re
+import io
 import sys
+import tokenize
 import tomllib
 from html.parser import HTMLParser
 from pathlib import Path
@@ -135,9 +140,43 @@ class _Text(HTMLParser):
             self.parts.append(data.strip())
 
 
-def texts_of(path: Path, docstrings: bool) -> list[tuple[int, str]]:
+COMMENT_SUFFIXES = {".yml", ".yaml", ".toml", ".sh", ".cfg"}
+# Служебная пометка инструмента в начале комментария: noqa, type: ignore, pragma.
+DIRECTIVE = re.compile(r"^(noqa(:\s*[A-Z]+[0-9]+(\s*,\s*[A-Z]+[0-9]+)*)?|type:\s*ignore(\[[^\]]*\])?|pragma:[^#]*)\s*")
+
+
+def comment_text(raw: str) -> str:
+    """Текст комментария без решётки, отступа и служебной пометки."""
+    return DIRECTIVE.sub("", raw.lstrip("#").strip()).strip()
+
+
+def comments_of(path: Path) -> list[tuple[int, str]]:
+    """Комментарии `#` с кириллицей: в .py через tokenize, в остальных построчно."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    out: list[tuple[int, str]] = []
+    if path.suffix.lower() == ".py":
+        try:
+            for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+                if tok.type == tokenize.COMMENT:
+                    out.append((tok.start[0], comment_text(tok.string)))
+        except (tokenize.TokenError, SyntaxError):
+            return []
+    else:
+        for i, ln in enumerate(text.splitlines(), 1):
+            if ln.lstrip().startswith("#"):
+                out.append((i, comment_text(ln.lstrip())))
+    return [(i, t) for i, t in out if t and re.search(r"[А-Яа-яЁё]", t)]
+
+
+def is_comment_file(path: Path) -> bool:
+    return path.suffix.lower() in COMMENT_SUFFIXES or path.name == "Dockerfile"
+
+
+def texts_of(path: Path, docstrings: bool, comments: bool = False) -> list[tuple[int, str]]:
     """Единицы текста файла с номером строки (для блокнотов номер ячейки)."""
     suf = path.suffix.lower()
+    if comments and is_comment_file(path):
+        return comments_of(path)
     if suf in (".md", ".txt"):
         return prose_lines(path.read_text(encoding="utf-8", errors="replace"))
     if suf == ".ipynb":
@@ -168,6 +207,8 @@ def texts_of(path: Path, docstrings: bool) -> list[tuple[int, str]]:
                     for ln in node.value.splitlines():
                         if ln.strip():
                             out.append((node.lineno, ln))
+        if comments:
+            out.extend(comments_of(path))
         return out
     if suf in (".html", ".htm"):
         p = _Text()
@@ -205,12 +246,17 @@ def dash_ok(line: str, allow: list[re.Pattern[str]]) -> bool:
     return any(a.search(line) for a in allow)
 
 
-def collect(paths: list[Path]) -> list[Path]:
+def collect(paths: list[Path], comments: bool = False) -> list[Path]:
     exts = {".md", ".txt", ".ipynb", ".py", ".html", ".htm"}
     files: list[Path] = []
     for p in paths:
         if p.is_dir():
-            files.extend(f for f in sorted(p.rglob("*")) if f.suffix.lower() in exts and "node_modules" not in f.parts and ".git" not in f.parts)
+            files.extend(
+                f for f in sorted(p.rglob("*"))
+                if f.is_file()
+                and (f.suffix.lower() in exts or (comments and is_comment_file(f)))
+                and "node_modules" not in f.parts and ".git" not in f.parts
+            )
         elif p.exists():
             files.append(p)
     return files
@@ -224,6 +270,7 @@ def main() -> int:
     ap.add_argument("--only", default="", help="проверять только эти правила (id через запятую; dash и thin тоже id)")
     ap.add_argument("--skip", default="", help="не проверять эти правила")
     ap.add_argument("--docstrings", action="store_true", help="в .py проверять и докстроки")
+    ap.add_argument("--comments", action="store_true", help="проверять комментарии # в коде и конфигах")
     ap.add_argument("--report", action="store_true", help="сводка по правилам вместо построчного вывода")
     ap.add_argument("--max", type=int, default=0, help="показать не больше N находок на файл (0 = все)")
     a = ap.parse_args()
@@ -244,10 +291,10 @@ def main() -> int:
 
     total = 0
     by_rule: dict[str, int] = {}
-    for f in collect([Path(p) for p in a.paths]):
+    for f in collect([Path(p) for p in a.paths], a.comments):
         found: list[str] = []
         is_prose = f.suffix.lower() in PROSE_SUFFIXES
-        for line_no, text in texts_of(f, a.docstrings):
+        for line_no, text in texts_of(f, a.docstrings, a.comments):
             for r in active:
                 if r.prose_only and not is_prose:
                     continue

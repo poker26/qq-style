@@ -17,7 +17,7 @@
 | `GLOSSARY-qq.md` | словарь проекта «Учи Кванты!» (пример третьего слоя) | люди |
 | `rules.toml` | машинная часть первого слоя: запреты, исключения для тире, порог слов | проверялка и сборщик |
 | `glossary-qq.toml` | машинная часть словаря проекта | проверялка |
-| `check_texts.py` | проверка md, txt, ipynb, py, html по правилам | CI, сборка, ручной запуск |
+| `check_texts.py` | проверка md, txt, ipynb, py, html по правилам; с флагами и докстрок и комментариев кода | CI, сборка, ручной запуск |
 | `SKILL.md` | скилл для Claude Code, Claude.ai, Codex, Cursor (собирается) | агенты |
 | `PROMPT.md` | сжатая версия для системного промпта любой LLM (собирается) | ChatGPT, Gemini, Kimi, YandexGPT |
 | `build.py` | собирает `SKILL.md` и `PROMPT.md` из шаблонов и `rules.toml` | сопровождение |
@@ -49,6 +49,7 @@ python check_texts.py content/lessons                        # общий сло
 python check_texts.py --glossary glossary-qq.toml notebooks  # плюс словарь проекта
 python check_texts.py --report --glossary glossary-qq.toml . # сводка по правилам
 python check_texts.py --only dash,meta-leaks --max 20 docs   # часть правил
+python check_texts.py --docstrings --comments пакет/         # README, докстроки и комментарии кода
 ```
 
 Пустой вывод и код 0 означают, что текст можно показывать людям. Нужен Python
